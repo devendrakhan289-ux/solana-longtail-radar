@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solana Long-Tail Radar — CoinGecko Data</title>
+<meta name="description" content="A CoinGecko-powered radar for Solana's long tail: tokens ranked beyond #100 by market cap, scored with a transparent momentum model and plain-language risk flags.">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="wrap">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">◎</div>
+      <div>
+        <h1>Solana Long-Tail Radar</h1>
+        <p class="tagline">The interesting part of Solana's market lives past rank #100. This radar scores it — openly.</p>
+      </div>
+    </div>
+    <div class="data-status" id="dataStatus" role="status">
+      <span class="dot dot-wait" id="statusDot"></span>
+      <span id="statusText">Loading market data…</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="stats" id="marketStats" aria-label="Market overview"></section>
+
+  <section class="panel" id="storyPanel">
+    <h2>Data story <span class="h2-note">computed live from the data below — no hand-picked numbers</span></h2>
+    <div id="storyBody" class="story-body">
+      <p class="muted">Crunching the long tail…</p>
+    </div>
+    <canvas id="categoryChart" width="920" height="260" aria-label="Bar chart of 24h market-cap change by category"></canvas>
+    <p class="chart-caption">24h market-cap change by CoinGecko category (%). Green = gaining share, red = losing share.</p>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Long-tail leaderboard <span class="h2-note">Solana ecosystem · global market-cap rank beyond #100</span></h2>
+      <div class="controls">
+        <label class="visually-hidden" for="searchInput">Filter tokens</label>
+        <input id="searchInput" type="search" placeholder="Filter by name or symbol…">
+        <label for="sortSelect">Sort</label>
+        <select id="sortSelect">
+          <option value="momentum">Momentum score</option>
+          <option value="change24">24h change</option>
+          <option value="change7d">7d change</option>
+          <option value="volume">24h volume</option>
+          <option value="mcap">Market cap</option>
+        </select>
+        <label class="check"><input type="checkbox" id="cleanOnly"> Hide flagged tokens</label>
+      </div>
+    </div>
+    <div class="table-scroll">
+      <table id="tailTable">
+        <thead>
+          <tr>
+            <th>#</th><th>Token</th><th>Price</th><th>24h %</th><th>7d %</th>
+            <th>Market cap</th><th>24h volume</th><th>Momentum</th><th>Risk flags</th>
+          </tr>
+        </thead>
+        <tbody id="tailBody">
+          <tr><td colspan="9" class="muted">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="table-note" id="tableNote"></p>
+  </section>
+
+  <div class="grid-2">
+    <section class="panel">
+      <h2>Trending &amp; newcomers</h2>
+      <p class="muted small">What the market is searching for right now (CoinGecko trending), plus the strongest long-tail momentum names you have probably never heard of.</p>
+      <h3 class="subhead">Trending on CoinGecko</h3>
+      <ol class="trend-list" id="trendList"><li class="muted">Loading…</li></ol>
+      <h3 class="subhead">Long-tail momentum breakouts</h3>
+      <ol class="trend-list" id="breakoutList"><li class="muted">Loading…</li></ol>
+    </section>
+
+    <section class="panel" id="detailPanel" aria-live="polite">
+      <h2>Token detail</h2>
+      <div id="detailBody">
+        <p class="muted">Select any token in the leaderboard to see exactly how its momentum score is built and which risk rules it trips.</p>
+        <div class="explainer">
+          <h3 class="subhead">How the momentum score works</h3>
+          <p class="small">Score = 100 × (0.45 × 24h momentum + 0.30 × 7d momentum + 0.25 × turnover), where 24h momentum maps −30%…+30% to 0…1, 7d momentum maps −50%…+50% to 0…1, and turnover is 24h volume ÷ market cap, capped at 50%. No black box: every token's detail view shows its three components.</p>
+          <h3 class="subhead">Risk flag rules</h3>
+          <ul class="small flag-rules">
+            <li><strong>Thin liquidity</strong> — 24h volume under $50k.</li>
+            <li><strong>Low turnover</strong> — 24h volume under 2% of market cap.</li>
+            <li><strong>Extreme 24h volatility</strong> — price moved 40%+ in 24h.</li>
+            <li><strong>Micro cap</strong> — market cap under $1M.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>Category rotation</h2>
+    <p class="muted small">Where capital is rotating across the narratives CoinGecko tracks. 24h market-cap change, biggest gainers first.</p>
+    <div id="categoryGrid" class="category-grid"><p class="muted">Loading…</p></div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p><strong>Data provided by <a href="https://www.coingecko.com" rel="noopener">CoinGecko</a></strong> via the CoinGecko API. Prices and ranks are CoinGecko's; momentum scores and risk flags are this project's own transparent calculations on top of that data.</p>
+    <p class="small muted">Built for the Long Tail hackathon (CoinGecko API × Superteam), Analytics, Data &amp; Media track. Static site: data is fetched in your browser from the CoinGecko public API, cached locally for 10 minutes, and falls back to the bundled snapshot in <code>data/snapshot.json</code> when the API is unreachable. Not financial advice — long-tail tokens are risky by definition; the flags exist to show you why.</p>
+    <p class="small muted" id="footerUpdated"></p>
+  </div>
+</footer>
+
+<script src="js/scoring.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
