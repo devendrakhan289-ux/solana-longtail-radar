@@ -69,6 +69,25 @@
     <p class="table-note" id="tableNote"></p>
   </section>
 
+  <section class="panel" id="onchainPanel">
+    <h2>Onchain Radar: Solana trending pools <span class="h2-note">DEX activity straight from the chain, via the CoinGecko Onchain API</span></h2>
+    <p class="muted small">The Solana DEX pools the chain is trading most right now. Price, 24h move and 24h volume are for each pool's base token; liquidity is the pool's reserve in USD.</p>
+    <div class="table-scroll">
+      <table id="onchainTable">
+        <thead>
+          <tr>
+            <th>#</th><th>Pool</th><th>Base token</th><th>DEX</th><th>Price</th><th>24h %</th>
+            <th>24h volume</th><th>Liquidity (reserve)</th>
+          </tr>
+        </thead>
+        <tbody id="onchainBody">
+          <tr><td colspan="8" class="muted">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="table-note" id="onchainNote"></p>
+  </section>
+
   <div class="grid-2">
     <section class="panel">
       <h2>Trending &amp; newcomers</h2>
