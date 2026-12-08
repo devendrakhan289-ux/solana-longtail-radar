@@ -4,55 +4,129 @@
  *
  * Usage:
  *   node scripts/fetch-snapshot.mjs
- *   COINGECKO_API_KEY=<key> node scripts/fetch-snapshot.mjs   // uses the Pro API base
+ *   COINGECKO_API_KEY=<key> node scripts/fetch-snapshot.mjs
  *
- * Without a key it uses the public API (api.coingecko.com), which is rate
- * limited, so calls are spaced out. With COINGECKO_API_KEY set it uses
- * pro-api.coingecko.com with the `x-cg-pro-api-key` header.
- * The key is read from the environment only — never commit a real key.
+ * Key handling: the key is read from the COINGECKO_API_KEY environment
+ * variable, or from a `.key.local` file in the project root (gitignored —
+ * see .gitignore). It is sent to the public API host as the
+ * `x-cg-demo-api-key` header, and is used for the Onchain endpoints (the
+ * classic market endpoints are public and are fetched anonymously, as
+ * before). The key is never printed and never written into the snapshot
+ * or any other file. The Onchain section stays empty if no key is
+ * available or the call fails.
  *
  * The snapshot is the offline fallback for the dashboard: if the browser
  * cannot reach CoinGecko (CORS, rate limit, offline), index.html renders
  * this file instead, labelled as snapshot data with its generation time.
  */
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-const API_KEY = process.env.COINGECKO_API_KEY || '';
-const BASE = API_KEY ? 'https://pro-api.coingecko.com/api/v3' : 'https://api.coingecko.com/api/v3';
-const HEADERS = API_KEY ? { 'x-cg-pro-api-key': API_KEY } : {};
-const SLEEP_MS = API_KEY ? 300 : 7000; // public API: ~5-15 calls/min
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+async function loadKey() {
+  if (process.env.COINGECKO_API_KEY) return process.env.COINGECKO_API_KEY.trim();
+  try {
+    return (await readFile(join(ROOT, '.key.local'), 'utf8')).trim();
+  } catch {
+    return '';
+  }
+}
+
+const API_KEY = await loadKey();
+const BASE = 'https://api.coingecko.com/api/v3';
+const KEY_HEADERS = API_KEY ? { 'x-cg-demo-api-key': API_KEY } : {};
+const SLEEP_MS = 6000; // public API is rate limited — keep calls spaced out
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function get(path) {
-  const res = await fetch(BASE + path, { headers: HEADERS });
-  if (!res.ok) {
-    throw new Error(`GET ${path} -> HTTP ${res.status}`);
+async function get(path, useKey = false, attempts = 8) {
+  let lastErr = null;
+  for (let i = 1; i <= attempts; i++) {
+    const res = await fetch(BASE + path, { headers: useKey ? KEY_HEADERS : {} });
+    if (res.ok) return res.json();
+    lastErr = new Error(`GET ${path.split('?')[0]} -> HTTP ${res.status}`);
+    // The demo/public tier answers overload with 429 (and occasionally a
+    // misleading 401 "API Key Missing") — back off and retry gently.
+    if ((res.status === 429 || res.status === 401) && i < attempts) {
+      const wait = 15000 + 10000 * i + Math.floor(Math.random() * 10000);
+      console.error(`... ${lastErr.message}; backing off ${Math.round(wait / 1000)}s`);
+      await sleep(wait);
+      continue;
+    }
+    throw lastErr;
   }
-  return res.json();
+  throw lastErr;
+}
+
+/* Known DEX ids -> display names (fallback when no `included` block). */
+const DEX_NAMES = {
+  pumpswap: 'PumpSwap', 'pump-fun': 'Pump.fun', raydium: 'Raydium', orca: 'Orca',
+  meteora: 'Meteora', jupiter: 'Jupiter', lifinity: 'Lifinity', phoenix: 'Phoenix'
+};
+
+/* Flatten one CoinGecko Onchain trending-pools response into snapshot rows. */
+function normalizePools(resp) {
+  const included = new Map();
+  for (const inc of resp.included || []) included.set(inc.id, inc);
+  const num = (v) => {
+    const n = typeof v === 'string' ? parseFloat(v) : v;
+    return typeof n === 'number' && !Number.isNaN(n) ? n : null;
+  };
+  return (Array.isArray(resp.data) ? resp.data : []).map((p) => {
+    const a = p.attributes || {};
+    const rel = p.relationships || {};
+    const baseRef = rel.base_token && rel.base_token.data;
+    const dexRef = rel.dex && rel.dex.data;
+    const base = baseRef ? included.get(baseRef.id) : null;
+    const dex = dexRef ? included.get(dexRef.id) : null;
+    const baseAttrs = (base && base.attributes) || {};
+    // The trial key does not support `include=`, so fall back to the pool
+    // name ("BASE / QUOTE") for the base token when no token block came back.
+    const nameBase = a.name ? a.name.split('/')[0].trim() : null;
+    return {
+      pool: a.name || null,
+      address: a.address || null,
+      base_token: baseAttrs.name || nameBase,
+      base_symbol: baseAttrs.symbol || nameBase,
+      dex: dex ? ((dex.attributes && dex.attributes.name) || dex.id) : (dexRef ? (DEX_NAMES[dexRef.id] || dexRef.id) : null),
+      price_usd: num(a.base_token_price_usd),
+      change_24h_pct: num(a.price_change_percentage && a.price_change_percentage.h24),
+      volume_24h_usd: num(a.volume_usd && a.volume_usd.h24),
+      reserve_usd: num(a.reserve_in_usd),
+      created_at: a.pool_created_at || null
+    };
+  }).filter((r) => r.pool);
 }
 
 async function main() {
+  const outPath = join(ROOT, 'data', 'snapshot.json');
+  // Seed from the previous snapshot: any section that cannot be refreshed
+  // (rate limits) keeps its previous data instead of going empty.
+  let old = null;
+  try { old = JSON.parse(await readFile(outPath, 'utf8')); } catch { /* first run */ }
+
   const snapshot = {
     generated_at: new Date().toISOString(),
     source: API_KEY
-      ? 'CoinGecko Pro API (snapshot generated by scripts/fetch-snapshot.mjs)'
+      ? 'CoinGecko API with an Analyst trial key (snapshot generated by scripts/fetch-snapshot.mjs)'
       : 'CoinGecko public API, no key (snapshot generated by scripts/fetch-snapshot.mjs)',
     attribution: 'Data provided by CoinGecko API — https://www.coingecko.com',
-    global: null,
-    trending: null,
-    categories: [],
-    markets: []
+    global: (old && old.global) || null,
+    trending: (old && old.trending) || null,
+    categories: (old && old.categories) || [],
+    markets: (old && old.markets) || [],
+    onchain_trending_pools: (old && old.onchain_trending_pools) || []
   };
 
+  const freshMarkets = [];
   const steps = [
     ['global', '/global', (d) => { snapshot.global = d.data ?? d; }],
     ['trending', '/search/trending', (d) => { snapshot.trending = d; }],
     ['categories', '/coins/categories', (d) => { snapshot.categories = Array.isArray(d) ? d : []; }],
-    ['markets p1', '/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=250&page=1&price_change_percentage=24h,7d', (d) => { snapshot.markets.push(...d); }],
-    ['markets p2', '/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=250&page=2&price_change_percentage=24h,7d', (d) => { snapshot.markets.push(...d); }]
+    ['markets p1', '/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=250&page=1&price_change_percentage=24h,7d', (d) => { freshMarkets.push(...d); }],
+    ['markets p2', '/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=250&page=2&price_change_percentage=24h,7d', (d) => { freshMarkets.push(...d); }]
   ];
 
   let failures = 0;
@@ -63,9 +137,24 @@ async function main() {
       console.log(`ok   ${name}: ${Array.isArray(data) ? data.length + ' rows' : 'object'}`);
     } catch (err) {
       failures += 1;
-      console.error(`FAIL ${name}: ${err.message}`);
+      console.error(`FAIL ${name}: ${err.message} (keeping previous snapshot section)`);
     }
     await sleep(SLEEP_MS);
+  }
+  if (freshMarkets.length) {
+    snapshot.markets = freshMarkets;
+  } else if (snapshot.markets.length) {
+    console.error('WARN markets: no fresh rows — keeping previous snapshot section');
+  }
+
+  // Onchain section: independent of the core steps — a failure here (or no
+  // key) keeps the previous section and never blocks the rest of the snapshot.
+  try {
+    const poolsResp = await get('/onchain/networks/solana/trending_pools?page=1', true);
+    snapshot.onchain_trending_pools = normalizePools(poolsResp);
+    console.log(`ok   onchain trending pools: ${snapshot.onchain_trending_pools.length} rows`);
+  } catch (err) {
+    console.error(`WARN onchain trending pools: ${err.message} (keeping previous section, ${snapshot.onchain_trending_pools.length} rows)`);
   }
 
   if (snapshot.markets.length === 0) {
@@ -89,9 +178,8 @@ async function main() {
     }));
   }
 
-  const outPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'data', 'snapshot.json');
   await writeFile(outPath, JSON.stringify(snapshot, null, 2) + '\n', 'utf8');
-  console.log(`Wrote ${outPath}: ${snapshot.markets.length} market rows, ${snapshot.categories.length} categories, ${failures} failed call(s).`);
+  console.log(`Wrote ${outPath}: ${snapshot.markets.length} market rows, ${snapshot.categories.length} categories, ${snapshot.onchain_trending_pools.length} onchain pools, ${failures} failed call(s).`);
 }
 
 main().catch((err) => {
