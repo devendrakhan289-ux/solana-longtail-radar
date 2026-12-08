@@ -10,7 +10,7 @@
   'use strict';
 
   var API = 'https://api.coingecko.com/api/v3';
-  var CACHE_KEY = 'lt-radar-cache-v1';
+  var CACHE_KEY = 'lt-radar-cache-v2';
   var CACHE_TTL_MS = 10 * 60 * 1000;
   var TABLE_LIMIT = 60;
 
@@ -42,6 +42,51 @@
   function fmtPct(n) {
     if (typeof n !== 'number' || Number.isNaN(n)) return '—';
     return (n >= 0 ? '+' : '') + n.toFixed(1) + '%';
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
+  var DEX_NAMES = {
+    pumpswap: 'PumpSwap', 'pump-fun': 'Pump.fun', raydium: 'Raydium', orca: 'Orca',
+    meteora: 'Meteora', jupiter: 'Jupiter', lifinity: 'Lifinity', phoenix: 'Phoenix'
+  };
+
+  /* Flatten a CoinGecko Onchain trending-pools response into table rows.
+   * Mirrors normalizePools() in scripts/fetch-snapshot.mjs so live data and
+   * snapshot data render identically. */
+  function normalizePools(resp) {
+    var included = {};
+    (resp.included || []).forEach(function (inc) { included[inc.id] = inc; });
+    var num = function (v) {
+      var n = typeof v === 'string' ? parseFloat(v) : v;
+      return typeof n === 'number' && !Number.isNaN(n) ? n : null;
+    };
+    return (Array.isArray(resp.data) ? resp.data : []).map(function (p) {
+      var a = p.attributes || {};
+      var rel = p.relationships || {};
+      var baseRef = rel.base_token && rel.base_token.data;
+      var dexRef = rel.dex && rel.dex.data;
+      var base = baseRef ? included[baseRef.id] : null;
+      var dex = dexRef ? included[dexRef.id] : null;
+      var baseAttrs = (base && base.attributes) || {};
+      var nameBase = a.name ? a.name.split('/')[0].trim() : null;
+      return {
+        pool: a.name || null,
+        address: a.address || null,
+        base_token: baseAttrs.name || nameBase,
+        base_symbol: baseAttrs.symbol || nameBase,
+        dex: dex ? ((dex.attributes && dex.attributes.name) || dex.id) : (dexRef ? (DEX_NAMES[dexRef.id] || dexRef.id) : null),
+        price_usd: num(a.base_token_price_usd),
+        change_24h_pct: num(a.price_change_percentage && a.price_change_percentage.h24),
+        volume_24h_usd: num(a.volume_usd && a.volume_usd.h24),
+        reserve_usd: num(a.reserve_in_usd),
+        created_at: a.pool_created_at || null
+      };
+    }).filter(function (r) { return r.pool; });
   }
 
   function median(nums) {
@@ -82,14 +127,14 @@
     };
   }
 
-  var helpers = { fmtUsd: fmtUsd, fmtPrice: fmtPrice, fmtPct: fmtPct, median: median, computeStory: computeStory, TRACKED_CATEGORIES: TRACKED_CATEGORIES };
+  var helpers = { fmtUsd: fmtUsd, fmtPrice: fmtPrice, fmtPct: fmtPct, median: median, computeStory: computeStory, normalizePools: normalizePools, TRACKED_CATEGORIES: TRACKED_CATEGORIES };
   if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
   if (typeof document === 'undefined') return; // headless test environment
 
   /* ---------- browser app ---------- */
 
   var S = window.LTScoring;
-  var state = { markets: [], categories: [], trending: [], global: null, source: 'loading', updatedAt: null, selectedId: null };
+  var state = { markets: [], categories: [], trending: [], global: null, onchain: [], onchainSource: null, source: 'loading', updatedAt: null, selectedId: null };
 
   function $(id) { return document.getElementById(id); }
 
@@ -112,6 +157,7 @@
         var cached = JSON.parse(raw);
         if (Date.now() - cached.at < CACHE_TTL_MS && cached.payload && cached.payload.markets) {
           applyData(cached.payload, 'cache', new Date(cached.at));
+          resolveOnchain();
           return;
         }
       }
@@ -135,7 +181,35 @@
       };
       try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), payload: payload })); } catch (e) { /* quota — non-fatal */ }
       applyData(payload, 'live', new Date());
+      resolveOnchain();
     }).catch(loadSnapshot);
+  }
+
+  /* Onchain section data: try the keyless public Onchain endpoint first;
+   * if that is unreachable (it usually needs a key), fall back to the
+   * onchain section bundled in the snapshot. The browser never holds a key. */
+  function resolveOnchain() {
+    fetchJson(API + '/onchain/networks/solana/trending_pools?page=1')
+      .then(function (resp) {
+        var pools = normalizePools(resp);
+        if (!pools.length) throw new Error('empty');
+        state.onchain = pools;
+        state.onchainSource = 'live';
+        renderOnchain();
+      })
+      .catch(loadOnchainSnapshot);
+  }
+
+  function loadOnchainSnapshot() {
+    fetchJson('data/snapshot.json').then(function (snap) {
+      state.onchain = Array.isArray(snap.onchain_trending_pools) ? snap.onchain_trending_pools : [];
+      state.onchainSource = state.onchain.length ? 'snapshot' : null;
+      renderOnchain();
+    }).catch(function () {
+      state.onchain = [];
+      state.onchainSource = null;
+      renderOnchain();
+    });
   }
 
   function loadSnapshot() {
@@ -144,7 +218,9 @@
         markets: snap.markets || [],
         trending: snap.trending || null,
         global: snap.global || null,
-        categories: snap.categories || []
+        categories: snap.categories || [],
+        onchain: Array.isArray(snap.onchain_trending_pools) ? snap.onchain_trending_pools : [],
+        onchainSource: 'snapshot'
       }, 'snapshot', snap.generated_at ? new Date(snap.generated_at) : new Date());
     }).catch(function () {
       setStatus('snapshot');
@@ -157,12 +233,17 @@
     state.categories = payload.categories || [];
     state.trending = payload.trending && Array.isArray(payload.trending.coins) ? payload.trending.coins : [];
     state.global = payload.global || null;
+    if (Array.isArray(payload.onchain)) {
+      state.onchain = payload.onchain;
+      state.onchainSource = payload.onchainSource || null;
+    }
     state.source = source;
     state.updatedAt = when;
     setStatus(source, when.toLocaleString());
     renderStats();
     renderStory();
     renderTable();
+    renderOnchain();
     renderTrending();
     renderCategories();
   }
@@ -228,6 +309,30 @@
     Array.prototype.forEach.call($('tailBody').querySelectorAll('tr[data-id]'), function (tr) {
       tr.addEventListener('click', function () { renderDetail(tr.getAttribute('data-id')); });
     });
+  }
+
+  function renderOnchain() {
+    var rows = state.onchain || [];
+    if (!rows.length) {
+      $('onchainBody').innerHTML = '<tr><td colspan="8" class="muted">Onchain pool data is not available in the current dataset.</td></tr>';
+      $('onchainNote').textContent = 'Data: CoinGecko Onchain API (Solana network).';
+      return;
+    }
+    $('onchainBody').innerHTML = rows.map(function (r, i) {
+      var chg = r.change_24h_pct;
+      return '<tr>' +
+        '<td>' + (i + 1) + '</td>' +
+        '<td><div class="coin-cell"><span>' + escapeHtml(r.pool) + '</span></div></td>' +
+        '<td>' + escapeHtml(r.base_token || '—') + (r.base_symbol ? '<span class="sym">' + escapeHtml(r.base_symbol) + '</span>' : '') + '</td>' +
+        '<td>' + escapeHtml(r.dex || '—') + '</td>' +
+        '<td>' + fmtPrice(r.price_usd) + '</td>' +
+        '<td class="' + (chg !== null && chg >= 0 ? 'pos' : 'neg') + '">' + fmtPct(chg) + '</td>' +
+        '<td>' + fmtUsd(r.volume_24h_usd) + '</td>' +
+        '<td>' + fmtUsd(r.reserve_usd) + '</td></tr>';
+    }).join('');
+    $('onchainNote').textContent = 'Showing ' + rows.length + ' trending Solana pools' +
+      (state.onchainSource === 'live' ? ', fetched live' : state.onchainSource === 'snapshot' ? ', from the bundled snapshot' : '') +
+      '. Data: CoinGecko Onchain API (Solana network).';
   }
 
   function renderDetail(id) {
